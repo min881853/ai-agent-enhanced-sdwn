@@ -14,6 +14,8 @@ import paramiko
 import mysql.connector
 import logging
 from ryu.lib.packet import ether_types
+from ai_agent.main import OllamaAgent
+import json
 
 class FlowStatsHandler(app_manager.RyuApp):
     """Ryu application for handling flow statistics and DDoS detection."""
@@ -65,6 +67,10 @@ class FlowStatsHandler(app_manager.RyuApp):
         # Start monitoring thread
         self.monitor_thread = hub.spawn(self._monitor)
 
+        # Initialize Ollama AI Agent
+        self.ai_agent = OllamaAgent()
+        self.logger.info("Mock Flow Stats Handler initialized. Using Ollama AI Agent for classification.")
+
     def _setup_logging(self):
         """Configure logging with a clear format."""
         logging.basicConfig(
@@ -100,8 +106,8 @@ class FlowStatsHandler(app_manager.RyuApp):
             self.ssh_client = paramiko.SSHClient()
             self.ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             self.ssh_client.connect(
-                hostname="172.20.10.5",
-                #hostname="127.0.0.1",
+                #hostname="172.20.10.5",
+                hostname="127.0.0.1",
                 port=22,
                 username="wifi",
                 password="wifi",
@@ -115,7 +121,7 @@ class FlowStatsHandler(app_manager.RyuApp):
 
     def _load_model(self, protocol):
         """Load Random Forest model for a specific protocol."""
-        model_path = f'/home/wifi/sdn/training/model/rf_model_{protocol}.joblib'
+        model_path = f'/home/wifi/mininet-wifi/sdn_module_senior_project/main/model/rf_model_{protocol}.joblib'
         try:
             self.rf_models[protocol] = joblib.load(model_path)
             self.logger.info(f"Loaded model for {self.protocol_map[protocol]}")
@@ -277,55 +283,168 @@ class FlowStatsHandler(app_manager.RyuApp):
         )
 
     def _detect_ddos(self, datapath, parser, features, eth_src, eth_dst, protocol, duration):
-        """Detect DDoS attacks and apply mitigation based on detection count."""
+        """Detect DDoS attacks using AI Agent with JSON output."""
+
         proto_name = self.protocol_map.get(protocol, "Unknown")
-        model = self.rf_models.get(protocol)
-        if not model:
-            self.logger.error(f"No model for {proto_name}")
-            return "Unknown"
 
         try:
-            features_subset = features[['Packet Count', 'Byte Count', 'Packet Rate', 'Byte Rate', 'CPU utilization']]
-            prediction = model.predict(features_subset)[0]
-            probs = model.predict_proba(features_subset)[0]
-            prob_dict = dict(zip(model.classes_, probs))
+            # Extract features
+            packet_count = features['Packet Count'].iloc[0]
+            byte_count = features['Byte Count'].iloc[0]
+            packet_rate = features['Packet Rate'].iloc[0]
+            byte_rate = features['Byte Rate'].iloc[0]
+            cpu_utilization = features['CPU utilization'].iloc[0]
+
+            proto_name_for_query = "ICMP" if protocol == 1 else "TCP"
+
+            query = (
+                f"Classify this {proto_name_for_query} traffic with the following metrics: "
+                f"packet_count={packet_count}, "
+                f"byte_count={byte_count}, "
+                f"packet_rate={packet_rate:.2f}, "
+                f"byte_rate={byte_rate:.2f}, "
+                f"cpu_utilization={cpu_utilization:.2f}"
+            )
+
+            # self.logger.info(f"[Agent Query] {query}")
+
+            agent_response = self.ai_agent.run_turn(query)
+
+            # self.logger.info(f"[Raw Agent Response] {agent_response}")
+
+            # --------------------------------------------------
+            # Parse JSON response from agent
+            # --------------------------------------------------
+
+            response = json.loads(agent_response)
+
+            prediction_base = response.get("prediction", "Unknown")
+            confidence = float(response.get("confidence", 0)) / 100.0
+            prob_dict = response.get("probabilities", {})
+            # assessment = response.get("assessment", "")
+
+            # --------------------------------------------------
+            # Convert prediction to protocol-specific label
+            # --------------------------------------------------
+
+            if prediction_base == "DDoS":
+                if protocol == 1:
+                    prediction = "DDoS_ICMP"
+                elif protocol == 6:
+                    prediction = "DDoS_TCP"
+                else:
+                    prediction = "Unknown"
+            else:
+                if protocol == 1:
+                    prediction = "Normal_ICMP"
+                elif protocol == 6:
+                    prediction = "Normal_TCP"
+                else:
+                    prediction = "Unknown"
+
             if duration == 0 or eth_src == self.SERVER_SRC:
                 return prediction
 
-            self.logger.info(f"\nTraffic Analysis from ap{datapath.id}:")
+            # --------------------------------------------------
+            # Logging
+            # --------------------------------------------------
+
+            self.logger.info(f"\nTraffic Analysis from ap{datapath.id} (AI Agent + ML Model):")
             self.logger.info(f"  Source: {eth_src} -> Destination: {eth_dst}")
             self.logger.info(f"  Protocol: {proto_name}")
             self.logger.info(f"  Prediction: {prediction}")
-            self.logger.info(f"  CPU Usage: {features['CPU utilization'].iloc[0]:.2f}%")
-            self.logger.info(f"  Probabilities:")
-            match = parser.OFPMatch(eth_type=ether_types.ETH_TYPE_IP, eth_dst=eth_dst, eth_src=eth_src, ip_proto=protocol)
-            for cls, prob in prob_dict.items():
-                self.logger.info(f"    {cls}: {prob:.2f}")
+            self.logger.info(f"  CPU Usage: {cpu_utilization:.2f}%")
+            self.logger.info(f"  Confidence: {confidence*100:.2f}%")
 
-            max_prob = max(probs)
+            self.logger.info(f"  Probabilities:")
+            for cls, prob in prob_dict.items():
+                self.logger.info(f"    {cls}: {prob}%")
+
+            # self.logger.info(f"  Assessment: {assessment}")
+
+            # --------------------------------------------------
+            # DDoS mitigation logic
+            # --------------------------------------------------
+
             dpid = datapath.id
-            if prediction in ["DDoS_ICMP", "DDoS_TCP"] and max_prob >= 0.9:
+
+            if prediction in ["DDoS_ICMP", "DDoS_TCP"] and confidence >= 0.9:
+
                 self.ddos_detection_count[dpid][eth_src] += 1
                 count = self.ddos_detection_count[dpid][eth_src]
+
                 self.logger.info(f"  Detection count for dp:{dpid}, src:{eth_src} = {count}")
 
                 if count > 4:
                     self.logger.info(f"\033[31m*** Permanent block triggered for {eth_src} ***\033[0m")
-                    self._remove_prior_flows(datapath, parser, eth_src, eth_dst, protocol)
-                    self.add_flow(datapath, 20, match, [], 600, 600)
                     self._log_action(dpid, eth_src, eth_dst, count, "perm_block")
+
                 elif count > 2:
                     self.logger.info(f"\033[31mTemporary block triggered for {eth_src}\033[0m")
-                    self._remove_prior_flows(datapath, parser, eth_src, eth_dst, protocol)
-                    self.add_flow(datapath, 10, match, [], 30, 20)
                     self._log_action(dpid, eth_src, eth_dst, count, "temp_block")
-            elif prediction in ["DDoS_ICMP", "DDoS_TCP"] and max_prob >= 0.5:
+
+            elif prediction in ["DDoS_ICMP", "DDoS_TCP"] and confidence >= 0.5:
+
                 self.logger.info(f"  Rate Limiting triggered for {eth_src}")
-                self._apply_rate_limit(datapath, parser, eth_src, eth_dst, prediction, 100)
+                self._log_action(dpid, eth_src, eth_dst, 0, "rate_limit_100")
+
             return prediction
+
         except Exception as e:
-            self.logger.error(f"Classification error for {proto_name}: {e}")
+
+            self.logger.error(f"AI Agent classification error for {proto_name}: {e}")
             return "Unknown"
+
+    # def _detect_ddos(self, datapath, parser, features, eth_src, eth_dst, protocol, duration):
+    #     """Detect DDoS attacks and apply mitigation based on detection count."""
+    #     proto_name = self.protocol_map.get(protocol, "Unknown")
+    #     model = self.rf_models.get(protocol)
+    #     if not model:
+    #         self.logger.error(f"No model for {proto_name}")
+    #         return "Unknown"
+
+    #     try:
+    #         features_subset = features[['Packet Count', 'Byte Count', 'Packet Rate', 'Byte Rate', 'CPU utilization']]
+    #         prediction = model.predict(features_subset)[0]
+    #         probs = model.predict_proba(features_subset)[0]
+    #         prob_dict = dict(zip(model.classes_, probs))
+    #         if duration == 0 or eth_src == self.SERVER_SRC:
+    #             return prediction
+
+    #         self.logger.info(f"\nTraffic Analysis from ap{datapath.id}:")
+    #         self.logger.info(f"  Source: {eth_src} -> Destination: {eth_dst}")
+    #         self.logger.info(f"  Protocol: {proto_name}")
+    #         self.logger.info(f"  Prediction: {prediction}")
+    #         self.logger.info(f"  CPU Usage: {features['CPU utilization'].iloc[0]:.2f}%")
+    #         self.logger.info(f"  Probabilities:")
+    #         match = parser.OFPMatch(eth_type=ether_types.ETH_TYPE_IP, eth_dst=eth_dst, eth_src=eth_src, ip_proto=protocol)
+    #         for cls, prob in prob_dict.items():
+    #             self.logger.info(f"    {cls}: {prob:.2f}")
+
+    #         max_prob = max(probs)
+    #         dpid = datapath.id
+    #         if prediction in ["DDoS_ICMP", "DDoS_TCP"] and max_prob >= 0.9:
+    #             self.ddos_detection_count[dpid][eth_src] += 1
+    #             count = self.ddos_detection_count[dpid][eth_src]
+    #             self.logger.info(f"  Detection count for dp:{dpid}, src:{eth_src} = {count}")
+
+    #             if count > 4:
+    #                 self.logger.info(f"\033[31m*** Permanent block triggered for {eth_src} ***\033[0m")
+    #                 self._remove_prior_flows(datapath, parser, eth_src, eth_dst, protocol)
+    #                 self.add_flow(datapath, 20, match, [], 600, 600)
+    #                 self._log_action(dpid, eth_src, eth_dst, count, "perm_block")
+    #             elif count > 2:
+    #                 self.logger.info(f"\033[31mTemporary block triggered for {eth_src}\033[0m")
+    #                 self._remove_prior_flows(datapath, parser, eth_src, eth_dst, protocol)
+    #                 self.add_flow(datapath, 10, match, [], 30, 20)
+    #                 self._log_action(dpid, eth_src, eth_dst, count, "temp_block")
+    #         elif prediction in ["DDoS_ICMP", "DDoS_TCP"] and max_prob >= 0.5:
+    #             self.logger.info(f"  Rate Limiting triggered for {eth_src}")
+    #             self._apply_rate_limit(datapath, parser, eth_src, eth_dst, prediction, 100)
+    #         return prediction
+    #     except Exception as e:
+    #         self.logger.error(f"Classification error for {proto_name}: {e}")
+    #         return "Unknown"
 
     def _remove_prior_flows(self, datapath, parser, eth_src, eth_dst, protocol):
         """Remove existing flow rules that allow traffic from eth_src to eth_dst for the given protocol."""

@@ -1,0 +1,4 @@
+
+FROM knotnot/backend-1:v.2.2.1
+USER root
+RUN apt-get update -qq && apt-get install -y --no-install-recommends iputils-ping iproute2 iw wireless-tools net-tools curl && rm -rf /var/lib/apt/lists/* 

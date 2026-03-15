@@ -71,22 +71,22 @@ def create_topology():
 
     info("*** Adding stations\n")
     attacker1 = net.addStation(
-        'attacker1', cls=DockerSta, dimage="nisach/ddos_attack:v2.3", mac='00:00:00:00:00:11',
+        'attacker1', cls=DockerSta, dimage="minmin-attacker", mac='00:00:00:00:00:11',
         ip='10.0.0.11/8', range=50, mem_limit='512m', cpu_shares=10, position='10,10,0')
     attacker2 = net.addStation(
-        'attacker2', cls=DockerSta, dimage="nisach/ddos_attack:v2.3", mac='00:00:00:00:00:12',
+        'attacker2', cls=DockerSta, dimage="minmin-attacker", mac='00:00:00:00:00:12',
         ip='10.0.0.12/8', range=50, mem_limit='512m', cpu_shares=10, position='30,10,0')
     attacker3 = net.addStation(
-        'attacker3', cls=DockerSta, dimage="nisach/ddos_attack:v2.3", mac='00:00:00:00:00:16',
+        'attacker3', cls=DockerSta, dimage="minmin-attacker", mac='00:00:00:00:00:16',
         ip='10.0.0.13/8', range=50, mem_limit='512m', cpu_shares=10, position='0,0,0')
     server1 = net.addStation(
-        'server1', cls=DockerSta, dimage="knotnot/proxy-server", mac='00:00:00:00:00:13',
+        'server1', cls=DockerSta, dimage="minmin-server1", mac='00:00:00:00:00:13',
         ip='10.0.0.4/8', range=50, mem_limit='512m', cpu_shares=30, position='40,90,0')
     server2 = net.addStation(
-        'server2', cls=DockerSta, dimage="knotnot/backend-1", mac='00:00:00:00:00:14',
+        'server2', cls=DockerSta, dimage="minmin-server2", mac='00:00:00:00:00:14',
         ip='10.0.0.5/8', range=50, mem_limit='512m', cpu_shares=20, position='25,80,0')
     server3 = net.addStation(
-        'server3', cls=DockerSta, dimage="knotnot/backend-1", mac='00:00:00:00:00:15',
+        'server3', cls=DockerSta, dimage="minmin-server3", mac='00:00:00:00:00:15',
         ip='10.0.0.6/8', range=50, mem_limit='512m', cpu_shares=20, position='30,80,0')
 
     info("*** Adding Access Points\n")

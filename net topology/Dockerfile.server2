@@ -1,0 +1,24 @@
+
+FROM knotnot/backend-1:v.2.2.1
+USER root
+RUN apt-get update -qq && apt-get install -y --no-install-recommends iputils-ping iproute2 iw wireless-tools net-tools curl && rm -rf /var/lib/apt/lists/* 
+
+
+# Install Flask using apt (Debian/Ubuntu way)
+RUN apt update && apt install -y python3-flask
+
+# Ensure we're in the right directory
+WORKDIR /app
+
+# Make sure app.py exists and is executable
+RUN if [ -f /app/app.py ]; then \
+        chmod +x /app/app.py; \
+    else \
+        echo "Warning: app.py not found"; \
+    fi
+
+# Expose the port (5000 as defined in app.py)
+EXPOSE 5000
+
+# Run the app
+CMD ["python3", "/app/app.py"]

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+
+# restart-attackers.sh
+# Automates copying files + starting servers + setting DNS in all attacker containers
+
+set -e  # exit on error
+
+# === Configuration ===
+SCRIPT_SERVER="attacker_server2.py"
+SCRIPT_BOTNET="botnet.py"
+CONTAINERS=("mn.attacker1" "mn.attacker2" "mn.attacker3")  # add more if needed
+
+echo "=== Starting automation for all attackers ==="
+
+for container in "${CONTAINERS[@]}"; do
+    echo ""
+    echo "→ Processing $container"
+
+    # 1. Copy scripts (only if files exist on host)
+    if [ -f "$SCRIPT_SERVER" ]; then
+        echo "  Copying $SCRIPT_SERVER ..."
+        sudo docker cp "$SCRIPT_SERVER" "$container:/$SCRIPT_SERVER"
+    fi
+
+    if [ -f "$SCRIPT_BOTNET" ]; then
+        echo "  Copying $SCRIPT_BOTNET ..."
+        sudo docker cp "$SCRIPT_BOTNET" "$container:/$SCRIPT_BOTNET"
+    fi
+
+    # 2. Fix DNS (safe even if already set)
+    echo "  Setting Google DNS ..."
+    sudo docker exec -i "$container" bash -c "
+        echo 'nameserver 8.8.8.8' > /etc/resolv.conf
+        echo 'nameserver 8.8.4.4' >> /etc/resolv.conf
+        echo '✅ DNS set' >&2
+    "
+
+    # 3. Verify DNS (optional - shows in your terminal)
+    echo "  Testing DNS resolution ..."
+    sudo docker exec "$container" nslookup google.com | head -n 5 || echo "  DNS test failed"
+
+    # 4. Start processes in background (detached)
+    echo "  Starting botnet.py in background ..."
+    sudo docker exec -d "$container" python3 "/$SCRIPT_BOTNET" || echo "  botnet.py already running or failed"
+
+    # For attacker1 → also start server (C&C)
+    if [[ "$container" == "mn.attacker1" ]]; then
+        echo "  Starting attacker_server2.py in background ..."
+        sudo docker exec -d "$container" python3 "/$SCRIPT_SERVER" || echo "  server already running or failed"
+    fi
+
+    echo "  → $container done"
+done
+
+echo ""
+echo "All attackers prepared!"
+echo "Now connect to attacker1 teral to control C&C:"
+echo "  sudo docker attach mn.attacker1   # or use the xterm if opened by mininet"
+echo ""
+echo "To see logs of running processes:"
+echo "  sudo docker logs -f mn.attacker1"
+echo "  sudo docker logs -f mn.attack

@@ -1,0 +1,13 @@
+FROM ubuntu:24.04
+
+# Install all needed tools once
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    iputils-ping \
+    iproute2 \
+    iw \
+    wireless-tools \
+    net-tools \
+    curl \
+    wget \
+    && rm -rf /var/lib/apt/lists/* 
